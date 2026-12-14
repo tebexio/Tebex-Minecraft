@@ -22,6 +22,7 @@ import net.kyori.adventure.text.Component;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -170,11 +171,14 @@ public class TebexVelocityPlugin extends BasePluginPlatform {
     public <T> T getPlayer(Object uuidOrUsername) {
         if(uuidOrUsername == null) return null;
 
-        if (isOnlineMode() && !isGeyser() && uuidOrUsername instanceof UUID) {
-            return (T)proxy.getPlayer(uuidOrUsername.toString());
-        }
+        // ProxyServer#getPlayer returns Optional<Player>, never null. Unwrap it so that
+        // isPlayerOnline() (getPlayer(..) != null) and the (Player) casts in this class work.
+        // UUIDs must use the UUID overload; the String overload looks players up by username.
+        Optional<Player> player = uuidOrUsername instanceof UUID
+                ? proxy.getPlayer((UUID) uuidOrUsername)
+                : proxy.getPlayer(uuidOrUsername.toString());
 
-        return (T)proxy.getPlayer((String) uuidOrUsername);
+        return (T) player.orElse(null);
     }
 
     @Override
