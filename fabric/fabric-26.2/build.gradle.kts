@@ -6,7 +6,7 @@ version = rootProject.version
 plugins {
     java
     id("com.gradleup.shadow")
-    id("net.fabricmc.fabric-loom") version "1.15.5" apply(true)
+    id("net.fabricmc.fabric-loom") version "1.16.3" apply(true)
 }
 
 val minecraftVersion = properties["minecraft_version"] as String
