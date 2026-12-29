@@ -56,7 +56,9 @@ final class RuntimeConfiguration {
   void save(ServerPlatformConfig config) {
     try {
       YamlDocument yaml = Objects.requireNonNull(config.getYamlDocument(), "config YAML");
-      yaml.set("server.secret-key", config.getSecretKey());
+      // An environment key is only an override; saving other settings must not copy it to disk.
+      if (!Objects.equals(config.getSecretKey(), environmentSecret.get()))
+        yaml.set("server.secret-key", config.getSecretKey());
       yaml.set("verbose", config.isVerbose());
       yaml.save(configFile());
     } catch (IOException error) {

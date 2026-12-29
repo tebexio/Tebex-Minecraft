@@ -34,6 +34,28 @@ class RuntimeConfigurationTest {
     }
   }
 
+  @Test
+  void savingOtherSettingsKeepsTheEnvironmentKeyOutOfTheFile() {
+    Host host = new Host(directory.toFile());
+    try {
+      RuntimeConfiguration file = new RuntimeConfiguration(host, () -> null);
+      ServerPlatformConfig original = file.load();
+      original.setSecretKey("file-key");
+      file.save(original);
+
+      RuntimeConfiguration environment = new RuntimeConfiguration(host, () -> "environment-key");
+      ServerPlatformConfig overridden = environment.load();
+      overridden.setVerbose(true);
+      environment.save(overridden);
+
+      ServerPlatformConfig reloaded = file.load();
+      assertEquals("file-key", reloaded.getSecretKey());
+      assertTrue(reloaded.isVerbose());
+    } finally {
+      host.shutdown();
+    }
+  }
+
   private static final class Host extends MockPluginPlatform {
     private final File directory;
 
