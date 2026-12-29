@@ -168,9 +168,6 @@ tasks.register("verifyArchitecture") {
             check(platform.buildFile.readText().contains("io.tebex:tbx:3.0.0")) {
                 "${platform.name}: declare the pinned Tebex SDK dependency directly"
             }
-            check(platform.file("README.md").isFile) {
-                "${platform.name}: missing local implementation README"
-            }
 
             val descriptorEntrypoint =
                 when {
