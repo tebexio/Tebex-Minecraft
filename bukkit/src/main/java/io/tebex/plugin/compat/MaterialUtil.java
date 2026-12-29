@@ -7,6 +7,8 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
 
 public class MaterialUtil {
   private static final Pattern X_SERIES_COMPATIBLE_VERSION = Pattern.compile("MC: \\d\\.\\d+");
@@ -38,9 +40,17 @@ public class MaterialUtil {
     try {
       isItem = Material.class.getMethod("isItem");
     } catch (NoSuchMethodException olderServer) {
-      return true;
+      return fitsInInventory(material);
     }
     return (Boolean) isItem.invoke(material);
+  }
+
+  /** Before 1.13 there is no item check, but the server drops block-only stacks when stored. */
+  private static boolean fitsInInventory(Material material) {
+    Inventory probe = Bukkit.createInventory(null, 9);
+    probe.setItem(0, new ItemStack(material));
+    ItemStack stored = probe.getItem(0);
+    return stored != null && stored.getType() == material;
   }
 
   private static Optional<Material> resolve(String material) {
