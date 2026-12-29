@@ -8,8 +8,8 @@ import io.tebex.minecraft.runtime.TebexRuntime;
 import io.tebex.plugin.BungeePlatform;
 import java.net.InetSocketAddress;
 import java.util.UUID;
-import net.md_5.bungee.api.connection.PendingConnection;
-import net.md_5.bungee.api.event.LoginEvent;
+import net.md_5.bungee.api.connection.ProxiedPlayer;
+import net.md_5.bungee.api.event.PostLoginEvent;
 import org.junit.jupiter.api.Test;
 
 class BungeeJoinListenerTest {
@@ -18,13 +18,13 @@ class BungeeJoinListenerTest {
     BungeePlatform platform = mock(BungeePlatform.class);
     TebexRuntime runtime = mock(TebexRuntime.class);
     when(platform.runtime()).thenReturn(runtime);
-    PendingConnection connection = mock(PendingConnection.class);
+    ProxiedPlayer player = mock(ProxiedPlayer.class);
     UUID id = UUID.randomUUID();
-    when(connection.getUniqueId()).thenReturn(id);
-    when(connection.getName()).thenReturn("JustCain");
-    when(connection.getAddress()).thenReturn(new InetSocketAddress("192.0.2.10", 25565));
-    LoginEvent event = mock(LoginEvent.class);
-    when(event.getConnection()).thenReturn(connection);
+    when(player.getUniqueId()).thenReturn(id);
+    when(player.getName()).thenReturn("JustCain");
+    when(player.getAddress()).thenReturn(new InetSocketAddress("192.0.2.10", 25565));
+    PostLoginEvent event = mock(PostLoginEvent.class);
+    when(event.getPlayer()).thenReturn(player);
 
     new JoinListener(platform).onPlayerConnect(event);
 

@@ -4,7 +4,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.velocitypowered.api.event.connection.LoginEvent;
+import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.proxy.Player;
 import io.tebex.minecraft.runtime.TebexRuntime;
 import io.tebex.plugin.VelocityPlatform;
@@ -23,7 +23,7 @@ class VelocityJoinListenerTest {
     when(player.getUsername()).thenReturn("JustCain");
     when(player.getUniqueId()).thenReturn(id);
     when(player.getRemoteAddress()).thenReturn(new InetSocketAddress("192.0.2.11", 25565));
-    LoginEvent event = mock(LoginEvent.class);
+    PostLoginEvent event = mock(PostLoginEvent.class);
     when(event.getPlayer()).thenReturn(player);
 
     new JoinListener(platform).onPlayerConnect(event);
