@@ -80,7 +80,8 @@ public final class FoliaPlatform implements PlatformHost {
       retired.run();
       return;
     }
-    player.getScheduler().execute(plugin, action, retired, 1L);
+    // A false result means the scheduler already retired and will invoke neither callback.
+    if (!player.getScheduler().execute(plugin, action, retired, 1L)) retired.run();
   }
 
   @Override

@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
@@ -23,9 +24,11 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
@@ -35,6 +38,11 @@ import java.util.function.Supplier;
  * Transport behavior belongs to the official SDK; native behavior belongs to {@link PlatformHost}.
  */
 public final class TebexRuntime {
+  /** Longest wait for the server to run scheduled work before the caller gives up on it. */
+  static final long HOST_TIMEOUT_MILLIS = 60_000L;
+
+  private static final long SHUTDOWN_FLUSH_SECONDS = 5L;
+
   private final PlatformHost host;
   private final SessionFactory sessions;
   private final RuntimeClock clock;
@@ -46,6 +54,7 @@ public final class TebexRuntime {
   private final ScheduledExecutorService worker;
   private final AtomicBoolean started = new AtomicBoolean();
   private final Set<CompletableFuture<?>> outstanding = ConcurrentHashMap.newKeySet();
+  private final Map<CompletableFuture<?>, Long> deadlines = new ConcurrentHashMap<>();
 
   private volatile SdkSession sdk;
   private volatile ServerPlatformConfig config;
@@ -138,17 +147,22 @@ public final class TebexRuntime {
             });
   }
 
-  /** The future completes only after the native command dispatcher finishes. */
+  /**
+   * The future completes after the native command dispatcher finishes, or exceptionally if it
+   * throws or does not finish in time. {@code active} is evaluated once, immediately before
+   * dispatch.
+   */
   public CompletableFuture<CommandResult> dispatchAsync(String command, Supplier<Boolean> active) {
     CompletableFuture<CommandResult> nativeDispatch = host.dispatchCommandAsync(command, active);
-    if (nativeDispatch != null) return track(nativeDispatch);
-    CompletableFuture<CommandResult> result = track(new CompletableFuture<>());
+    if (nativeDispatch != null) return expiring(track(nativeDispatch));
+    CompletableFuture<CommandResult> result = expiring(track(new CompletableFuture<>()));
     if (stopped) return result;
     executeBlocking(
         () -> {
           try {
             result.complete(active.get() ? host.dispatchCommand(command) : null);
-          } catch (Exception error) {
+          } catch (Throwable error) {
+            // Another plugin's linkage error must not leave the delivery queue waiting forever.
             result.completeExceptionally(error);
           }
         });
@@ -156,7 +170,7 @@ public final class TebexRuntime {
   }
 
   public <T> CompletableFuture<T> callPlayer(Object player, Supplier<T> action) {
-    CompletableFuture<T> result = track(new CompletableFuture<>());
+    CompletableFuture<T> result = expiring(track(new CompletableFuture<>()));
     if (stopped) return result;
     host.executeForPlayer(
         player,
@@ -164,7 +178,7 @@ public final class TebexRuntime {
           try {
             if (stopped) throw new CancellationException("Plugin stopped");
             result.complete(action.get());
-          } catch (Exception error) {
+          } catch (Throwable error) {
             result.completeExceptionally(error);
           }
         },
@@ -181,12 +195,28 @@ public final class TebexRuntime {
     stopped = true;
     setup = false;
     generation++;
+    flushAcknowledgements();
     if (sdk != null) sdk.close();
     delivery.close();
     worker.shutdownNow();
     outstanding.forEach(
         future -> future.completeExceptionally(new CancellationException("Plugin stopped")));
     events.clear();
+  }
+
+  /** Unconfirmed commands would be delivered again after a restart, so wait briefly for the API. */
+  private void flushAcknowledgements() {
+    if (sdk == null) return;
+    try {
+      delivery.flush(sdk).get(SHUTDOWN_FLUSH_SECONDS, TimeUnit.SECONDS);
+    } catch (InterruptedException error) {
+      Thread.currentThread().interrupt();
+    } catch (ExecutionException | TimeoutException error) {
+      host.log(
+          java.util.logging.Level.WARNING,
+          "Could not confirm delivered commands before shutdown; they may run again: "
+              + delivery.unacknowledged());
+    }
   }
 
   public boolean isStopped() {
@@ -320,7 +350,7 @@ public final class TebexRuntime {
 
   public void onPlayerJoin(String name, UUID uuid, String ip) {
     events.recordJoin(uuid.toString(), name, ip);
-    if (delivery.hasQueuedPlayer(playerId(name, uuid))) checkCommandQueue();
+    if (delivery.hasQueuedPlayer(playerId(name, uuid))) delivery.checkAfterJoin();
   }
 
   public void createPluginEvent(PluginEvent.Level level, String message) {
@@ -410,8 +440,10 @@ public final class TebexRuntime {
 
   void tickSafely() {
     try {
-      if (stopped || !setup) return;
+      if (stopped) return;
       long now = nowMillis();
+      expireOverdue(now);
+      if (!setup) return;
       delivery.tick(now);
       if (now >= nextRefresh && !refreshing) refreshListings();
       events.tick(now);
@@ -451,6 +483,22 @@ public final class TebexRuntime {
     return future;
   }
 
+  /** Fails the future if the host never completes it, for example after losing a scheduled task. */
+  private <T> CompletableFuture<T> expiring(CompletableFuture<T> future) {
+    deadlines.put(future, nowMillis() + HOST_TIMEOUT_MILLIS);
+    future.whenComplete((value, error) -> deadlines.remove(future));
+    return future;
+  }
+
+  private void expireOverdue(long now) {
+    deadlines.forEach(
+        (future, deadline) -> {
+          if (now >= deadline)
+            future.completeExceptionally(
+                new TimeoutException("The server did not respond in time"));
+        });
+  }
+
   private ServerInformation validateServerInformation(ServerInformation information) {
     if (information == null
         || information.getAccount() == null
@@ -484,7 +532,12 @@ public final class TebexRuntime {
                 result.complete(information);
                 return;
               }
-              if (sdk != null) sdk.close();
+              if (sdk != null) {
+                // The request is already queued in the SDK, so closing the session cannot recall
+                // it.
+                delivery.flush(sdk);
+                sdk.close();
+              }
               sdk = candidate;
               storeInformation = information;
               storeCategories = Collections.emptyList();

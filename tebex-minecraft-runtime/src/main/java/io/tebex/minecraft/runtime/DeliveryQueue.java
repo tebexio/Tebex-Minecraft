@@ -8,6 +8,9 @@ import java.util.function.LongSupplier;
 
 /** Session-local delivery ledger. Only completed dispatch attempts become acknowledgements. */
 final class DeliveryQueue {
+  /** Longest run of back-to-back commands, so a backlog cannot consume a whole server tick. */
+  private static final long BUDGET_MILLIS = 20L;
+
   private final LongSupplier clock;
   private final Function<QueuedCommand, CompletableFuture<Boolean>> dispatch;
   private final Map<Integer, Entry> pending = new LinkedHashMap<>();
@@ -31,37 +34,53 @@ final class DeliveryQueue {
             command, clock.getAsLong() + Math.max(0L, command.getDelay()) * 1000L, sequence++));
   }
 
-  /**
-   * Starts at most one dispatch. Completion, including asynchronous proxy dispatch, preserves
-   * ordering.
-   */
-  synchronized void pump() {
-    if (closed || running) return;
+  /** Runs due commands one at a time, in order, until none are left or the time budget is spent. */
+  void pump() {
+    long stopAt = clock.getAsLong() + BUDGET_MILLIS;
+    do {
+      Entry next = takeNext();
+      if (next == null) return;
+      CompletableFuture<Boolean> result = start(next);
+      if (!result.isDone()) {
+        // Continue on the completing thread, normally the server's, instead of the next tick.
+        result.whenComplete(
+            (attempted, error) -> {
+              finish(next, error == null && Boolean.TRUE.equals(attempted));
+              pump();
+            });
+        return;
+      }
+      finish(next, !result.isCompletedExceptionally() && Boolean.TRUE.equals(result.getNow(false)));
+    } while (clock.getAsLong() < stopAt);
+  }
+
+  private synchronized Entry takeNext() {
+    if (closed || running) return null;
+    long now = clock.getAsLong();
     Entry next =
         pending.values().stream()
-            .filter(e -> e.due <= clock.getAsLong())
+            .filter(e -> e.due <= now)
             .min(Comparator.comparingLong((Entry e) -> e.due).thenComparingLong(e -> e.sequence))
             .orElse(null);
-    if (next == null) return;
-    running = true;
-    CompletableFuture<Boolean> result;
+    running = next != null;
+    return next;
+  }
+
+  private CompletableFuture<Boolean> start(Entry entry) {
     try {
-      result = dispatch.apply(next.command);
+      return dispatch.apply(entry.command);
     } catch (Exception failure) {
-      result = new CompletableFuture<>();
-      result.completeExceptionally(failure);
+      return CompletableFuture.completedFuture(false);
     }
-    result.whenComplete(
-        (attempted, error) -> {
-          synchronized (DeliveryQueue.this) {
-            pending.remove(next.command.getId());
-            if (!closed && error == null && Boolean.TRUE.equals(attempted)) {
-              dispatched.add(next.command.getId());
-              acknowledgements.add(next.command.getId());
-            }
-            running = false;
-          }
-        });
+  }
+
+  private synchronized void finish(Entry entry, boolean attempted) {
+    pending.remove(entry.command.getId());
+    if (!closed && attempted) {
+      dispatched.add(entry.command.getId());
+      acknowledgements.add(entry.command.getId());
+    }
+    running = false;
   }
 
   synchronized List<Integer> acknowledgements() {

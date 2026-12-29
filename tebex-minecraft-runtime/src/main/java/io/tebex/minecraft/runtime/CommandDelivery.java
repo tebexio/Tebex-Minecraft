@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Polls commands, evaluates delivery conditions, dispatches, and acknowledges successful work. */
 final class CommandDelivery {
@@ -20,6 +21,7 @@ final class CommandDelivery {
   private volatile long nextCheck;
   private volatile long nextAcknowledgement;
   private volatile boolean acknowledging;
+  private volatile boolean recheck;
   private CompletableFuture<String[]> checking;
 
   CommandDelivery(TebexRuntime runtime) {
@@ -34,13 +36,14 @@ final class CommandDelivery {
     nextAcknowledgement = 0;
     acknowledging = false;
     checking = null;
+    recheck = false;
   }
 
   void tick(long now) {
     DeliveryQueue activeQueue = queue;
     if (activeQueue == null) return;
     activeQueue.pump();
-    if (now >= nextCheck) check();
+    if (now >= nextCheck || recheck) check();
     if (now >= nextAcknowledgement && !acknowledging) acknowledge(activeQueue);
   }
 
@@ -49,6 +52,7 @@ final class CommandDelivery {
       return CompletableFuture.completedFuture(new String[] {"Tebex is not connected."});
     if (checking != null && !checking.isDone()) return checking;
 
+    recheck = false;
     final SdkSession connection = runtime.session();
     final DeliveryQueue activeQueue = queue;
     nextCheck = runtime.nowMillis() + 120_000L;
@@ -59,6 +63,7 @@ final class CommandDelivery {
             .handle(
                 (ignored, error) -> {
                   if (error != null && runtime.isCurrent(connection)) {
+                    recheck = false; // Joins must not bypass the API's backoff.
                     String message = String.valueOf(error.getMessage());
                     nextCheck =
                         runtime.nowMillis()
@@ -72,6 +77,24 @@ final class CommandDelivery {
                   return new String[] {"Queue check completed."};
                 });
     return checking;
+  }
+
+  /** A running check may already have seen this player offline, so follow it with another. */
+  synchronized void checkAfterJoin() {
+    if (checking != null && !checking.isDone()) recheck = true;
+    else check();
+  }
+
+  /** Confirms executed commands immediately, for a session that is about to close. */
+  CompletableFuture<Boolean> flush(SdkSession connection) {
+    List<Integer> ids = unacknowledged();
+    if (ids.isEmpty()) return CompletableFuture.completedFuture(true);
+    return connection.request((api, secret) -> api.deleteCommands(secret, ids));
+  }
+
+  List<Integer> unacknowledged() {
+    DeliveryQueue activeQueue = queue;
+    return activeQueue == null ? Collections.emptyList() : activeQueue.acknowledgements();
   }
 
   boolean hasQueuedPlayer(Object playerId) {
@@ -156,40 +179,80 @@ final class CommandDelivery {
     }
     CompletableFuture<Boolean> eligible =
         command.isOnline()
-            ? runtime.callPlayer(
-                id,
-                () ->
-                    player != null
-                        && (!runtime.host().isOnlineMode()
-                            || runtime.isGeyser()
-                            || PlayerIdentity.hasUuid(player))
-                        && runtime.host().isPlayerOnline(id)
-                        && runtime.host().getFreeSlots(id) >= command.getRequiredSlots())
+            ? runtime.callPlayer(id, () -> canReceive(command, id, playerName))
             : CompletableFuture.completedFuture(true);
+    // Claimed once: by the dispatcher as the command starts, or by the failure path to cancel it.
+    AtomicBoolean claimed = new AtomicBoolean();
     return eligible
         .thenCompose(
             allowed -> {
               if (!allowed || !runtime.isCurrent(connection))
-                return CompletableFuture.completedFuture(false);
-              return runtime
-                  .dispatchAsync(parsed, () -> runtime.isCurrent(connection))
-                  .thenApply(result -> dispatched(result));
+                return CompletableFuture.<CommandResult>completedFuture(null);
+              runtime.info(
+                  String.format("Dispatching command '%s' for player '%s'", parsed, playerName));
+              return runtime.dispatchAsync(
+                  parsed,
+                  () -> runtime.isCurrent(connection) && claimed.compareAndSet(false, true));
             })
-        .exceptionally(
-            error -> {
-              if (runtime.isCurrent(connection))
-                runtime.warning(
-                    "Delivery deferred.", "It will be retried on a later queue check.", error);
-              return false;
+        .handle(
+            (result, error) -> {
+              if (error == null) {
+                if (result == null) return false;
+                if (!result.isSuccess())
+                  reportFailure(
+                      command, parsed, playerName, result.getMessage(), result.getException());
+                return true;
+              }
+              if (claimed.compareAndSet(false, true)) {
+                if (runtime.isCurrent(connection))
+                  runtime.warning(
+                      "Delivery deferred.", "It will be retried on a later queue check.", error);
+                return false;
+              }
+              // It started, so running it again could deliver the purchase twice.
+              reportFailure(command, parsed, playerName, "", error);
+              return true;
             });
   }
 
-  private boolean dispatched(CommandResult result) {
-    if (result == null) return false;
-    if (!result.isSuccess())
-      runtime.warning(
-          "Command failed: " + result.getMessage(), "Check the command syntax in the store.");
+  private boolean canReceive(QueuedCommand command, Object id, String playerName) {
+    QueuedPlayer player = command.getPlayer();
+    if (player == null) return false;
+    if (runtime.host().isOnlineMode() && !runtime.isGeyser() && !PlayerIdentity.hasUuid(player)) {
+      runtime.debug("Skipping command #" + command.getId() + ": no UUID for " + playerName + ".");
+      return false;
+    }
+    if (!runtime.host().isPlayerOnline(id)) {
+      runtime.debug("Skipping command #" + command.getId() + ": " + playerName + " is offline.");
+      return false;
+    }
+    int freeSlots = runtime.host().getFreeSlots(id);
+    if (freeSlots < command.getRequiredSlots()) {
+      runtime.info(
+          String.format(
+              "Skipping command #%d for player '%s' due to no inventory space. Free slots: %d. Slots required: %d",
+              command.getId(), playerName, freeSlots, command.getRequiredSlots()));
+      return false;
+    }
     return true;
+  }
+
+  private void reportFailure(
+      QueuedCommand command, String parsed, String playerName, String message, Throwable error) {
+    Throwable cause = error;
+    while (cause != null && cause.getCause() != null && cause.getCause() != cause)
+      cause = cause.getCause();
+    String detail = message == null ? "" : message;
+    if (cause != null) detail = cause.toString();
+    if (detail.trim().isEmpty()) detail = "No further information";
+    String solution =
+        String.format(
+            "Manually try `%s` for player '%s'. Check that the command syntax is correct.",
+            parsed, playerName);
+    if (command.getPaymentId() != 0)
+      solution +=
+          " Re-run this command at https://creator.tebex.io/payments/" + command.getPaymentId();
+    runtime.warning("Command failed to execute: " + detail + ".", solution);
   }
 
   private void acknowledge(DeliveryQueue activeQueue) {

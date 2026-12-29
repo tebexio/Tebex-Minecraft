@@ -12,6 +12,9 @@ public final class PlayerIdentity {
   private static final Pattern TAG =
       Pattern.compile("\\{(username|name|uuid|id)\\}", Pattern.CASE_INSENSITIVE);
 
+  private static final Pattern DECIMAL_XUID = Pattern.compile("[0-9]{1,20}");
+  private static final Pattern HEX_XUID = Pattern.compile("[0-9a-fA-F]{16}");
+
   private PlayerIdentity() {}
 
   public static UUID uuid(String value) {
@@ -32,12 +35,25 @@ public final class PlayerIdentity {
   }
 
   public static boolean hasXuid(QueuedPlayer p) {
-    return p != null && p.getXuid() != null && !p.getXuid().trim().isEmpty();
+    return xuidText(p) != null;
+  }
+
+  /** The XUID as sent by the API, which may supply it in the uuid field for Bedrock players. */
+  public static String xuidText(QueuedPlayer p) {
+    if (p == null) return null;
+    String xuid = p.getXuid();
+    if (xuid != null && !xuid.trim().isEmpty() && !xuid.trim().equalsIgnoreCase("null"))
+      return xuid.trim();
+    String uuid = p.getUuid() == null ? "" : p.getUuid().trim();
+    return DECIMAL_XUID.matcher(uuid).matches() || HEX_XUID.matcher(uuid).matches() ? uuid : null;
   }
 
   public static Long xuid(QueuedPlayer p) {
+    String text = xuidText(p);
+    if (text == null) return null;
     try {
-      return hasXuid(p) ? Long.parseLong(p.getXuid()) : null;
+      if (DECIMAL_XUID.matcher(text).matches()) return Long.parseUnsignedLong(text);
+      return HEX_XUID.matcher(text).matches() ? Long.parseUnsignedLong(text, 16) : null;
     } catch (NumberFormatException invalid) {
       return null;
     }
@@ -46,7 +62,7 @@ public final class PlayerIdentity {
   public static String defaultIdentifier(QueuedPlayer p) {
     if (p == null) return "";
     if (hasUuid(p)) return uuid(p.getUuid()).toString();
-    return hasXuid(p) ? p.getXuid() : p.getName();
+    return hasXuid(p) ? xuidText(p) : p.getName();
   }
 
   public static String command(QueuedCommand command, TebexRuntime platform) {

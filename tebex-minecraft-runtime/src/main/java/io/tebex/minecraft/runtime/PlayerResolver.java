@@ -43,7 +43,8 @@ final class PlayerResolver {
     if (PlayerIdentity.hasXuid(player)) {
       UUID id =
           floodgateIds.computeIfAbsent(
-              player.getXuid(), ignored -> resolveFloodgateUniqueId(player, geyserStore));
+              PlayerIdentity.xuidText(player),
+              ignored -> resolveFloodgateUniqueId(player, geyserStore));
       if (id != null) return id.toString();
     }
     return PlayerIdentity.defaultIdentifier(player);
@@ -67,7 +68,7 @@ final class PlayerResolver {
     if (xuid == null) {
       debug.accept(
           "Unable to parse Bedrock XUID '"
-              + player.getXuid()
+              + PlayerIdentity.xuidText(player)
               + "' for player '"
               + player.getName()
               + "'.");
