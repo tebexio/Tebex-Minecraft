@@ -11,7 +11,39 @@ import org.bukkit.Material;
 public class MaterialUtil {
   private static final Pattern X_SERIES_COMPATIBLE_VERSION = Pattern.compile("MC: \\d\\.\\d+");
 
+  /** Finds a material that can be shown as a menu icon. */
   public static Optional<Material> fromString(String material) {
+    return resolve(material).flatMap(MaterialUtil::asItem);
+  }
+
+  /** Resolves legacy constants, then rejects air and block-only materials such as water. */
+  private static Optional<Material> asItem(Material material) {
+    try {
+      Material resolved = material;
+      if (material.name().startsWith("LEGACY_"))
+        resolved =
+            (Material)
+                Material.class
+                    .getMethod("getMaterial", String.class, boolean.class)
+                    .invoke(null, material.name(), true);
+      if (resolved == null || resolved.name().matches("(CAVE_|VOID_)?AIR")) return Optional.empty();
+      return isItem(resolved) ? Optional.of(resolved) : Optional.empty();
+    } catch (ReflectiveOperationException error) {
+      return Optional.empty();
+    }
+  }
+
+  private static boolean isItem(Material material) throws ReflectiveOperationException {
+    Method isItem;
+    try {
+      isItem = Material.class.getMethod("isItem");
+    } catch (NoSuchMethodException olderServer) {
+      return true;
+    }
+    return (Boolean) isItem.invoke(material);
+  }
+
+  private static Optional<Material> resolve(String material) {
     if (material == null) {
       return Optional.empty();
     }

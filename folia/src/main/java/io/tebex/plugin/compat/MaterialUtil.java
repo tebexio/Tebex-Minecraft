@@ -11,7 +11,21 @@ import org.bukkit.Material;
 public class MaterialUtil {
   private static final Pattern X_SERIES_COMPATIBLE_VERSION = Pattern.compile("MC: \\d\\.\\d+");
 
+  /** Finds a material that can be shown as a menu icon. */
   public static Optional<Material> fromString(String material) {
+    return resolve(material).flatMap(MaterialUtil::asItem);
+  }
+
+  /** Resolves legacy constants, then rejects air and block-only materials such as water. */
+  private static Optional<Material> asItem(Material material) {
+    Material resolved =
+        material.isLegacy() ? Material.getMaterial(material.name(), true) : material;
+    return resolved != null && !resolved.isAir() && resolved.isItem()
+        ? Optional.of(resolved)
+        : Optional.empty();
+  }
+
+  private static Optional<Material> resolve(String material) {
     if (material == null) {
       return Optional.empty();
     }
