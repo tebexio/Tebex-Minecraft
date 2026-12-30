@@ -1,6 +1,10 @@
 package io.tebex.sdk.platform;
 
+import io.tebex.sdk.triage.EnumEventLevel;
+import io.tebex.sdk.triage.PluginEvent;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -79,5 +83,21 @@ class BasePlatformTest {
 
     @Test
     void clearSelectedPluginEvents() {
+    }
+
+    @Test
+    void clearingUploadedPluginEventsPreservesNewEvents() {
+        MockPluginPlatform platform = new MockPluginPlatform();
+        platform.config.setAutoReportEnabled(true);
+        platform.createPluginEvent(EnumEventLevel.INFO, "first");
+        List<PluginEvent> uploaded = platform.getPluginEvents();
+
+        platform.createPluginEvent(EnumEventLevel.INFO, "second");
+        List<PluginEvent> queued = platform.getPluginEvents();
+        platform.clearPluginEvents(uploaded);
+
+        assertEquals(1, uploaded.size());
+        assertEquals(1, platform.getPluginEvents().size());
+        assertSame(queued.get(1), platform.getPluginEvents().get(0));
     }
 }

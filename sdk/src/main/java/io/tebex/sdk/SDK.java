@@ -29,12 +29,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
  * The main SDK class for interacting with the Tebex API.
  */
 public class SDK {
+    private final AtomicBoolean sendingPluginEvents = new AtomicBoolean(false);
     /** The platform the SDK is executing on */
     private BasePluginPlatform platform;
 
@@ -846,15 +848,22 @@ public class SDK {
             return future;
         }
 
-        ArrayList<PluginEvent> events = platform.getPluginEvents();
-        if (events.isEmpty()) {
-            CompletableFuture<Boolean> future = new CompletableFuture<>();
-            future.complete(true);
-            return future;
+        if (!sendingPluginEvents.compareAndSet(false, true)) {
+            return CompletableFuture.completedFuture(false);
         }
 
-        platform.debug("Sending " + events.size() + " plugin events...");
-        return _batchPluginEvents(events, 0, 100);
+        try {
+            List<PluginEvent> events = platform.getPluginEvents();
+            if (events.isEmpty()) {
+                sendingPluginEvents.set(false);
+                return CompletableFuture.completedFuture(true);
+            }
+            platform.debug("Sending " + events.size() + " plugin events...");
+            return _batchPluginEvents(events, 0, 100).whenComplete((success, error) -> sendingPluginEvents.set(false));
+        } catch (RuntimeException e) {
+            sendingPluginEvents.set(false);
+            throw e;
+        }
     }
 
     private CompletableFuture<Boolean> _batchPluginEvents(List<PluginEvent> events, int offset, int batchSize) {
@@ -893,19 +902,19 @@ public class SDK {
                     // If successfully sent, clear events that were sent
                     if (logsResponse.isSuccessful()) {
                         if (offset + batchSize >= events.size()) {
-                            platform.clearPluginEvents();
+                            platform.clearPluginEvents(events);
                             return CompletableFuture.completedFuture(true);
                         } else {
                             return _batchPluginEvents(events, offset + batchSize, batchSize); // Proceed with the next batch
                         }
                     } else { // Did not receive a successful response
                         // dump events to prevent unlimited growth
-                        platform.clearPluginEvents();
+                        platform.clearPluginEvents(events);
                         return CompletableFuture.completedFuture(false);
                     }
                 }).exceptionally(e -> {
                     // any API exception will cause queued events to be dumped
-                    platform.clearPluginEvents();
+                    platform.clearPluginEvents(events);
                     platform.debug("Failed to send plugin events due to exception. " + e.getMessage());
                     return false;
                 });
