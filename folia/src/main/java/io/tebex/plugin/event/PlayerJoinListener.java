@@ -20,10 +20,11 @@ public class PlayerJoinListener implements Listener {
         Object playerId = platform.getPlayerId(player.getName(), player.getUniqueId());
         platform.createJoinEvent(player.getUniqueId().toString(), player.getName(), player.getAddress().getAddress().getHostAddress());
 
-        if(! platform.getQueuedPlayers().containsKey(playerId)) {
+        Integer queuedPlayerId = platform.getQueuedPlayers().get(playerId);
+        if(queuedPlayerId == null) {
             return;
         }
 
-        platform.handleOnlineCommands(new QueuedPlayer(platform.getQueuedPlayers().get(playerId), player.getName(), player.getUniqueId().toString()));
+        platform.handleOnlineCommands(new QueuedPlayer(queuedPlayerId, player.getName(), player.getUniqueId().toString()));
     }
 }

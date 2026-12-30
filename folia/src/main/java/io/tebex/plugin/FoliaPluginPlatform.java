@@ -3,6 +3,7 @@ package io.tebex.plugin;
 import dev.dejvokep.boostedyaml.YamlDocument;
 import io.tebex.plugin.gui.BuyGUI;
 import io.tebex.sdk.SDK;
+import io.tebex.sdk.obj.QueuedCommand;
 import io.tebex.sdk.platform.BasePluginPlatform;
 import io.tebex.sdk.platform.PlatformTelemetry;
 import io.tebex.sdk.platform.PlatformType;
@@ -17,6 +18,7 @@ import org.bukkit.inventory.ItemStack;
 import java.io.File;
 import java.util.Arrays;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
@@ -34,8 +36,12 @@ public class FoliaPluginPlatform extends BasePluginPlatform {
     @Override
     public int getFreeSlots(Object playerId) {
         Player player = getPlayer(playerId);
-        if (player == null) return -1;
+        if (player == null || !Bukkit.isOwnedByCurrentRegion(player)) return -1;
 
+        return getFreeSlots(player);
+    }
+
+    private int getFreeSlots(Player player) {
         ItemStack[] inv = player.getInventory().getContents();
 
         // Only get the first 36 slots
@@ -91,6 +97,43 @@ public class FoliaPluginPlatform extends BasePluginPlatform {
         if (!plugin.isEnabled()) return;
         long ticks = unit.toMillis(time) / 50;
         plugin.getServer().getGlobalRegionScheduler().runDelayed(plugin, task -> runnable.run(), ticks);
+    }
+
+    @Override
+    protected CompletableFuture<Void> executeOnlineCommandChecks(Object playerId, Runnable checks) {
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        Player player = getPlayer(playerId);
+        if (!plugin.isEnabled() || player == null || player.getScheduler().run(plugin, task -> {
+            try {
+                checks.run();
+                result.complete(null);
+            } catch (Exception e) {
+                result.completeExceptionally(e);
+            }
+        }, () -> result.complete(null)) == null) {
+            result.complete(null);
+        }
+        return result;
+    }
+
+    @Override
+    protected void scheduleOnlineCommand(Object playerId, QueuedCommand command, Runnable dispatch) {
+        if (command.getDelay() <= 0) {
+            executeBlocking(dispatch);
+            return;
+        }
+
+        Player player = getPlayer(playerId);
+        if (player == null || !Bukkit.isOwnedByCurrentRegion(player)) return;
+        player.getScheduler().runDelayed(plugin, task -> {
+            int freeSlots = getFreeSlots(player);
+            if (freeSlots < command.getRequiredSlots()) {
+                info(String.format("Skipping delayed command #%d for player '%s' due to no inventory space. Free slots: %d. Slots required: %d",
+                        command.getId(), player.getName(), freeSlots, command.getRequiredSlots()));
+                return;
+            }
+            executeBlocking(dispatch);
+        }, null, command.getDelay() * 20L);
     }
 
     @Override

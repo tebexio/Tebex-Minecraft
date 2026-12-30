@@ -14,6 +14,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
 
 import java.text.DecimalFormat;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -40,6 +41,7 @@ public class BuyGUI {
                         : config.getInt("gui.menu.home.rows"))
                 .create();
 
+        categories = new ArrayList<>(categories);
         categories.sort(Comparator.comparingInt(Category::getOrder));
 
         categories.forEach(category -> {
@@ -49,7 +51,7 @@ public class BuyGUI {
             }));
         });
 
-        platform.executeBlocking(() -> listingGui.open(player));
+        player.getScheduler().run(platform.getPlugin(), task -> listingGui.open(player), null);
     }
 
     private void openCategoryMenu(Player player, ICategory category) {
@@ -66,7 +68,8 @@ public class BuyGUI {
                 .rows(configRows)
                 .create();
 
-        category.getPackages().sort(Comparator.comparingInt(CategoryPackage::getOrder));
+        List<CategoryPackage> packages = new ArrayList<>(category.getPackages());
+        packages.sort(Comparator.comparingInt(CategoryPackage::getOrder));
 
         if (category instanceof Category) {
             Category cat = (Category) category;
@@ -103,15 +106,16 @@ public class BuyGUI {
             // subListingGui.setItem(subListingGui.getRows() * 9 - 5,backItem);
         }
 
-        category.getPackages().forEach(
+        packages.forEach(
                 categoryPackage -> subListingGui.addItem(getPackageItemBuilder(categoryPackage).asGuiItem(action -> {
                     action.setCancelled(true);
-                    player.closeInventory();
+                    player.getScheduler().run(platform.getPlugin(), task -> player.closeInventory(), null);
+                    String playerName = player.getName();
 
                     // Create Checkout Url
-                    platform.getSDK().createCheckoutUrl(categoryPackage.getId(), player.getName())
+                    platform.getSDK().createCheckoutUrl(categoryPackage.getId(), playerName)
                             .thenAccept(checkout -> {
-                                platform.sendCheckoutLink(player.getName(), checkout.getUrl());
+                                platform.sendCheckoutLink(playerName, checkout.getUrl());
                             }).exceptionally(ex -> {
                                 player.sendMessage(ChatColor.RED
                                         + "Failed to create checkout URL. Please contact an administrator.");
@@ -119,7 +123,7 @@ public class BuyGUI {
                             });
                 })));
 
-        platform.executeBlocking(() -> subListingGui.open(player));
+        player.getScheduler().run(platform.getPlugin(), task -> subListingGui.open(player), null);
     }
 
     private TebexItemBuilder getCategoryItemBuilder(ICategory category) {

@@ -44,10 +44,10 @@ public abstract class BasePluginPlatform implements PluginPlatform {
     protected Map<Object, Integer> queuedPlayers;
 
     protected ServerInformation storeInformation;
-    protected List<Category> storeCategories = new ArrayList<>();
+    protected volatile List<Category> storeCategories = new ArrayList<>();
     protected List<ServerEvent> serverEvents = Collections.synchronizedList(new ArrayList<>());
 
-    private final ArrayList<PluginEvent> PLUGIN_EVENTS = new ArrayList<>();
+    private final List<PluginEvent> PLUGIN_EVENTS = Collections.synchronizedList(new ArrayList<>());
     private final AtomicBoolean commandCheckInProgress = new AtomicBoolean(false);
     private final AtomicBoolean floodgateWarningLogged = new AtomicBoolean(false);
     private final Map<String, UUID> resolvedFloodgateIds = Maps.newConcurrentMap();
@@ -199,14 +199,14 @@ public abstract class BasePluginPlatform implements PluginPlatform {
             return CompletableFuture.completedFuture(null);
         }
 
-        return getSDK().getOnlineCommands(player).thenAccept(onlineCommands -> {
+        return getSDK().getOnlineCommands(player).thenCompose(onlineCommands -> {
             if(onlineCommands.isEmpty()) {
                 debug("No commands found for " + player.getName() + ".");
-                return;
+                return CompletableFuture.completedFuture(null);
             }
 
             debug("Found " + onlineCommands.size() + " online " + StringUtil.pluralise(onlineCommands.size(), "command") + ".");
-            processOnlineCommands(player, playerId, onlineCommands);
+            return executeOnlineCommandChecks(playerId, () -> processCheckedOnlineCommands(player, playerId, onlineCommands));
         }).exceptionally(ex -> {
             warning("Failed to get online commands: " + ex.getMessage(), "We will try again at the next due player check.", ex);
             return null;
@@ -388,6 +388,14 @@ public abstract class BasePluginPlatform implements PluginPlatform {
      * @param commands The commands to process.
      */
     public final void processOnlineCommands(QueuedPlayer player, Object playerId, List<QueuedCommand> commands) {
+        executeOnlineCommandChecks(playerId, () -> processCheckedOnlineCommands(player, playerId, commands))
+                .exceptionally(ex -> {
+                    error("Failed to process online commands: " + ex.getMessage(), ex);
+                    return null;
+                });
+    }
+
+    private void processCheckedOnlineCommands(QueuedPlayer player, Object playerId, List<QueuedCommand> commands) {
         if(! isSetup()) return;
 
         String playerName = player.getName();
@@ -439,15 +447,24 @@ public abstract class BasePluginPlatform implements PluginPlatform {
                 completedCommands.add(command.getId());
                 deleteCompletedCommands(completedCommands);
             };
-            if (command.getDelay() > 0) {
-                executeBlockingLater(commandRunnable, command.getDelay(), TimeUnit.SECONDS);
-            } else {
-                executeBlocking(commandRunnable);
-            }
+            scheduleOnlineCommand(playerId, command, commandRunnable);
         }
 
         if(! hasInventorySpace) return;
         getQueuedPlayers().remove(playerId);
+    }
+
+    protected CompletableFuture<Void> executeOnlineCommandChecks(Object playerId, Runnable checks) {
+        checks.run();
+        return CompletableFuture.completedFuture(null);
+    }
+
+    protected void scheduleOnlineCommand(Object playerId, QueuedCommand command, Runnable dispatch) {
+        if (command.getDelay() > 0) {
+            executeBlockingLater(dispatch, command.getDelay(), TimeUnit.SECONDS);
+        } else {
+            executeBlocking(dispatch);
+        }
     }
 
     public final void handleOfflineCommands() {
@@ -605,6 +622,10 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         this.PLUGIN_EVENTS.clear();
     }
 
+    public final void clearPluginEvents(List<PluginEvent> events) {
+        this.PLUGIN_EVENTS.removeAll(events);
+    }
+
     public final void createPluginEvent(EnumEventLevel level, String message) {
         if (!getPlatformConfig().isAutoReportEnabled()) {
             return;
@@ -733,7 +754,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
     }
 
     public ArrayList<PluginEvent> getPluginEvents() {
-        return PLUGIN_EVENTS;
+        return new ArrayList<>(PLUGIN_EVENTS);
     }
 
     public void loadPlatformConfig() {
